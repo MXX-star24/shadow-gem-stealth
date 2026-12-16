@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shadow Gem — Stealth</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:radial-gradient(1000px 600px at 50% 0,#233,#0b1020);color:#eef;min-height:100vh;text-align:center}
+h1{margin:14px 0 2px;font-size:clamp(24px,4vw,38px);letter-spacing:1px}.sub{opacity:.8;margin:0 0 10px}
+.bar{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;padding:8px}
+.pill{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);padding:7px 14px;border-radius:999px;font-weight:700}
+button{border:0;border-radius:999px;padding:9px 18px;font-weight:800;cursor:pointer;background:#ffd166;color:#332200}
+button.ghost{background:rgba(255,255,255,.15);color:#fff}
+canvas{display:block;margin:6px auto;width:min(96vw,860px);height:auto;border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.5);background:#16213a;touch-action:none}
+#msg{min-height:26px;font-weight:700}
+.alarmWrap{width:min(92vw,520px);height:12px;background:rgba(255,255,255,.15);border-radius:99px;margin:4px auto;overflow:hidden}
+#alarmFill{height:100%;width:0;background:linear-gradient(90deg,#ffd166,#ef476f);transition:width .15s}
+footer{opacity:.65;font-size:13px;padding:10px}
+.overlay{position:fixed;inset:0;background:rgba(5,8,20,.75);display:none;align-items:center;justify-content:center;z-index:9}
+.card{background:#fff;color:#123;border-radius:20px;padding:28px 36px;max-width:92vw;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.card h2{margin:0 0 8px}.stars{font-size:32px;color:#f5a623;letter-spacing:4px}
+</style></head><body>
+<h1>🥷 Shadow Gem</h1><p class="sub">Sneak past the guards, steal the gem, reach the exit. Stay out of the light cones — hide behind crates and in shadow.</p>
+<div class="bar">
+<span class="pill" id="level">Level 1/3</span><span class="pill" id="gem">💎 Not yet</span>
+<span class="pill" id="time">⏱ 0s</span><span class="pill" id="score">⭐ 0</span>
+<span class="pill" id="state">👣 Sneaking</span>
+<button id="pause" class="ghost">⏸ Pause (P)</button>
+<button id="restart" class="ghost">↺ Restart (R)</button>
+<button id="sound" class="ghost" aria-pressed="true">🔊 Sound</button>
+</div>
+<div class="alarmWrap" role="progressbar" aria-label="Alarm" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="alarmBar"><div id="alarmFill"></div></div>
+<canvas id="cv" width="860" height="560" tabindex="0" role="img" aria-label="Stealth game. WASD or arrow keys to move, Shift to sneak slowly, mouse click to move toward a point."></canvas>
+<div id="msg" aria-live="polite">Move: WASD / arrows · Shift = slow &amp; quiet · Click = walk there</div>
+<footer>3 levels · vision cones turn red as guards spot you · full alarm = caught · crates block sight</footer>
+<div class="overlay" id="ov" role="dialog" aria-modal="true"><div class="card">
+<h2 id="ovTitle"></h2><div class="stars" id="ovStars"></div><p id="ovText"></p>
+<button id="ovBtn">Continue</button></div></div>
+<script>
+"use strict";
+const W=860,H=560,$=id=>document.getElementById(id),cv=$("cv"),ctx=cv.getContext("2d");
+const DPR=Math.min(2,Math.max(1,window.devicePixelRatio||1));
+cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const angDiff=(a,b)=>{let d=a-b;while(d>Math.PI)d-=2*Math.PI;while(d<-Math.PI)d+=2*Math.PI;return d};
+// ---------- levels: walls/crates block movement AND sight; shadows halve detection ----------
+const LEVELS=[
+{name:"Gallery",start:{x:60,y:500},gem:{x:790,y:70},exit:{x:60,y:60},
+ walls:[{x:200,y:120,w:24,h:300},{x:420,y:140,w:24,h:300},{x:640,y:120,w:24,h:300}],
+ crates:[{x:300,y:250,w:64,h:64},{x:520,y:330,w:64,h:64},{x:120,y:330,w:56,h:56},{x:720,y:300,w:56,h:56}],
+ shadows:[{x:0,y:440,w:180,h:120},{x:660,y:0,w:200,h:120}],
+ guards:[{path:[{x:320,y:90},{x:320,y:470}],speed:55,range:170,fov:1.05},
+         {path:[{x:540,y:470},{x:540,y:90}],speed:60,range:170,fov:1.05},
+         {path:[{x:760,y:470},{x:120,y:470}],speed:48,range:160,fov:1.0}]},
+{name:"Vault",start:{x:60,y:60},gem:{x:430,y:280},exit:{x:800,y:500},
+ walls:[{x:180,y:0,w:24,h:360},{x:660,y:200,w:24,h:360},{x:180,y:430,w:300,h:24},{x:380,y:110,w:300,h:24}],
+ crates:[{x:280,y:220,w:64,h:64},{x:520,y:220,w:64,h:64},{x:400,y:380,w:64,h:64},{x:90,y:300,w:56,h:56},{x:730,y:90,w:56,h:56}],
+ shadows:[{x:0,y:0,w:170,h:150},{x:690,y:410,w:170,h:150},{x:350,y:230,w:160,h:110}],
+ guards:[{path:[{x:300,y:90},{x:600,y:90},{x:600,y:200},{x:300,y:200}],speed:62,range:175,fov:1.05},
+         {path:[{x:760,y:120},{x:760,y:430}],speed:66,range:175,fov:1.05},
+         {path:[{x:100,y:500},{x:560,y:500}],speed:58,range:165,fov:1.0},
+         {path:[{x:430,y:170},{x:430,y:390}],speed:52,range:160,fov:1.0}]},
+{name:"Museum Night",start:{x:430,y:510},gem:{x:430,y:60},exit:{x:430,y:510},
+ walls:[{x:140,y:110,w:24,h:340},{x:696,y:110,w:24,h:340},{x:140,y:110,w:240,h:24},{x:480,y:110,w:240,h:24},
+        {x:300,y:260,w:260,h:24},{x:300,y:400,w:24,h:110},{x:536,y:400,w:24,h:110}],
+ crates:[{x:210,y:200,w:60,h:60},{x:590,y:200,w:60,h:60},{x:210,y:360,w:60,h:60},{x:590,y:360,w:60,h:60},{x:400,y:170,w:60,h:60}],
+ shadows:[{x:0,y:450,w:200,h:110},{x:660,y:450,w:200,h:110},{x:330,y:0,w:200,h:100}],
+ guards:[{path:[{x:90,y:90},{x:90,y:470}],speed:68,range:180,fov:1.1},
+         {path:[{x:770,y:470},{x:770,y:90}],speed:68,range:180,fov:1.1},
+         {path:[{x:240,y:180},{x:620,y:180}],speed:64,range:175,fov:1.05},
+         {path:[{x:620,y:340},{x:240,y:340}],speed:64,range:175,fov:1.05},
+         {path:[{x:430,y:140},{x:430,y:240},{x:560,y:240},{x:560,y:140}],speed:56,range:165,fov:1.0}]}
+];
+// ---------- state ----------
+let li=0,score=0,levelStartScore=0,alarm=0,elapsed=0,paused=false,over=false,hasGem=false,soundOn=true;
+let player,guards,keys={},target=null,lastTs=0,seen=false,caught=false;
+const solids=()=>[...LEVELS[li].walls,...LEVELS[li].crates];
+function inRect(x,y,r,pad=0){return x>r.x-pad&&x<r.x+r.w+pad&&y>r.y-pad&&y<r.y+r.h+pad}
+function blocked(x,y,r=13){if(x<r||y<r||x>W-r||y>H-r)return true;return solids().some(s=>inRect(x,y,s,r-2))}
+function segBlocked(x1,y1,x2,y2){ // sample along sight line
+ const n=Math.ceil(Math.hypot(x2-x1,y2-y1)/8);
+ for(let i=1;i<n;i++){const t=i/n;if(solids().some(s=>inRect(x1+(x2-x1)*t,y1+(y2-y1)*t,s,0)))return true}
+ return false}
+function inShadow(x,y){return LEVELS[li].shadows.some(s=>inRect(x,y,s,0))}
+// ---------- audio: synthesized, no files ----------
+let AC=null;
+function tone(f,d=.15,type="sine",v=.15,when=0){if(!soundOn)return;try{
+ AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+ const t=AC.currentTime+when,o=AC.createOscillator(),g=AC.createGain();
+ o.type=type;o.frequency.setValueAtTime(f,t);g.gain.setValueAtTime(v,t);
+ g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g).connect(AC.destination);
+ o.start(t);o.stop(t+d)}catch(e){}}
+const sfx={step(){tone(180,.05,"triangle",.03)},
+ gem(){[784,988,1175,1568].forEach((f,i)=>tone(f,.22,"triangle",.16,i*.07))},
+ alarm(){tone(880,.12,"square",.07);tone(880,.12,"square",.07,.16)},
+ caught(){[392,330,262,196].forEach((f,i)=>tone(f,.3,"sawtooth",.12,i*.16))},
+ win(){[523,659,784,1046].forEach((f,i)=>tone(f,.28,"triangle",.17,i*.11))}};
+// ---------- setup ----------
+function startLevel(){
+ const L=LEVELS[li];player={x:L.start.x,y:L.start.y,r:13,face:-Math.PI/2,moving:false,slow:false};
+ guards=L.guards.map(g=>({x:g.path[0].x,y:g.path[0].y,path:g.path,wp:1,speed:g.speed,
+   range:g.range,fov:g.fov,face:0,wait:0,alert:0}));
+ alarm=0;elapsed=0;paused=false;over=false;hasGem=false;seen=false;caught=false;target=null;
+ levelStartScore=score;$("ov").style.display="none";
+ msg(L.name+" — steal the 💎, then reach the green exit.");hud();
+}
+function msg(t){$("msg").textContent=t}
+function hud(){
+ $("level").textContent="Level "+(li+1)+"/3 "+LEVELS[li].name;
+ $("gem").textContent=hasGem?"💎 Got it — to the exit!":"💎 Not yet";
+ $("time").textContent="⏱ "+Math.floor(elapsed)+"s";
+ $("score").textContent="⭐ "+score;
+ $("state").textContent=paused?"⏸ Paused":seen?"👁 Seen!":player&&player.slow?"🤫 Slow & quiet":"👣 Sneaking";
+ $("alarmFill").style.width=clamp(alarm,0,100)+"%";
+ $("alarmBar").setAttribute("aria-valuenow",Math.round(clamp(alarm,0,100)));
+ $("pause").textContent=paused?"▶ Resume (P)":"⏸ Pause (P)";
+}
+function endLevel(win){
+ if(over)return;over=true;
+ if(win){const bonus=Math.max(0,300-Math.floor(elapsed)*2)+Math.round(100-alarm)*2;
+  score+=500+bonus;sfx.win();
+  const stars=alarm<25?3:alarm<60?2:1;
+  $("ovTitle").textContent=li===2?"🏆 Master Thief!":"🎉 Escaped!";
+  $("ovStars").textContent="★".repeat(stars)+"☆".repeat(3-stars);
+  $("ovText").textContent="Time "+Math.floor(elapsed)+"s · alarm "+Math.round(alarm)+"% · +"+(500+bonus)+" pts · total "+score;
+  $("ovBtn").textContent=li===2?"Play again":"Next level →";
+ }else{sfx.caught();score=levelStartScore;
+  $("ovTitle").textContent="🚨 Caught!";$("ovStars").textContent="☆☆☆";
+  $("ovText").textContent="The alarm hit 100%. Watch the cones, use crates and shadow, Shift to move quietly.";
+  $("ovBtn").textContent="Retry level";}
+ hud();$("ov").style.display="flex";
+}
+// ---------- update ----------
+function moveActor(a,dx,dy){
+ if(!blocked(a.x+dx,a.y,a.r||13))a.x+=dx;
+ if(!blocked(a.x,a.y+dy,a.r||13))a.y+=dy;
+}
+function update(dt){
+ if(paused||over)return;
+ elapsed+=dt;
+ // player movement: keys or click target
+ let dx=0,dy=0;
+ if(keys.a||keys.arrowleft)dx-=1;if(keys.d||keys.arrowright)dx+=1;
+ if(keys.w||keys.arrowup)dy-=1;if(keys.s||keys.arrowdown)dy+=1;
+ player.slow=!!keys.shift;
+ if(dx||dy){target=null;const m=Math.hypot(dx,dy);dx/=m;dy/=m}
+ else if(target){const d=Math.hypot(target.x-player.x,target.y-player.y);
+  if(d<6)target=null;else{dx=(target.x-player.x)/d;dy=(target.y-player.y)/d}}
+ const speed=player.slow?105:215;
+ player.moving=!!(dx||dy);
+ if(player.moving){player.face=Math.atan2(dy,dx);
+  moveActor(player,dx*speed*dt,dy*speed*dt);
+  if(Math.random()<dt*4&&!player.slow)sfx.step();}
+ // guards patrol waypoints, pause and scan at each
+ let anySeen=false;
+ for(const g of guards){
+  const wp=g.path[g.wp],d=Math.hypot(wp.x-g.x,wp.y-g.y);
+  if(g.wait>0){g.wait-=dt;g.face+=Math.sin(elapsed*1.6+g.x)*dt*1.4}
+  else if(d<8){g.wp=(g.wp+1)%g.path.length;g.wait=1.1}
+  else{const vx=(wp.x-g.x)/d,vy=(wp.y-g.y)/d;
+   const want=Math.atan2(vy,vx);g.face+=clamp(angDiff(want,g.face),-3*dt,3*dt);
+   moveActor(g,vx*g.speed*dt,vy*g.speed*dt)}
+  // detection: range + cone + line of sight; closer = faster; shadow/slow = slower
+  const pd=dist(g,player),pa=Math.atan2(player.y-g.y,player.x-g.x);
+  const inCone=pd<g.range&&Math.abs(angDiff(pa,g.face))<g.fov/2&&!segBlocked(g.x,g.y,player.x,player.y);
+  const heard=pd<70&&player.moving&&!player.slow&&!segBlocked(g.x,g.y,player.x,player.y);
+  if(inCone||heard){anySeen=true;g.alert=1;
+   let rate=(inCone?46*(1-pd/g.range)+14:20);
+   if(inShadow(player.x,player.y))rate*=.45;
+   if(player.slow)rate*=.6;
+   alarm+=rate*dt;
+   if(alarm>55&&Math.random()<dt*2)sfx.alarm();
+  }else g.alert=Math.max(0,g.alert-dt*1.5);
+ }
+ seen=anySeen;
+ if(!anySeen)alarm=Math.max(0,alarm-16*dt);
+ if(alarm>=100){alarm=100;caught=true;endLevel(false);return}
+ // objectives
+ const L=LEVELS[li];
+ if(!hasGem&&dist(player,L.gem)<30){hasGem=true;score+=150;sfx.gem();msg("💎 Got the gem! Now reach the green exit.")}
+ if(hasGem&&dist(player,L.exit)<34){endLevel(true);return}
+ hud();
+}
+// ---------- draw ----------
+function cone(g){
+ const a1=g.face-g.fov/2,a2=g.face+g.fov/2;
+ const grad=ctx.createRadialGradient(g.x,g.y,10,g.x,g.y,g.range);
+ const hot=g.alert>0||seen&&dist(g,player)<g.range;
+ grad.addColorStop(0,hot?"rgba(239,71,111,.55)":"rgba(255,209,102,.45)");
+ grad.addColorStop(1,"rgba(255,209,102,0)");
+ ctx.fillStyle=grad;ctx.beginPath();ctx.moveTo(g.x,g.y);
+ // clip cone by walls: cast rays
+ const steps=28;let first=true;
+ for(let i=0;i<=steps;i++){const a=a1+(a2-a1)*i/steps;
+  let r=g.range;for(let s=10;s<g.range;s+=8){
+   const x=g.x+Math.cos(a)*s,y=g.y+Math.sin(a)*s;
+   if(solids().some(q=>inRect(x,y,q,0))){r=s;break}}
+  const x=g.x+Math.cos(a)*r,y=g.y+Math.sin(a)*r;
+  if(first){ctx.lineTo(x,y);first=false}else ctx.lineTo(x,y)}
+ ctx.closePath();ctx.fill();
+}
+function person(x,y,face,body,skin,hat){
+ ctx.save();ctx.translate(x,y);
+ ctx.fillStyle="rgba(0,0,0,.35)";ctx.beginPath();ctx.ellipse(0,14,13,5,0,0,7);ctx.fill();
+ ctx.rotate(face);
+ ctx.fillStyle=body;ctx.beginPath();ctx.arc(0,0,13,0,7);ctx.fill();
+ ctx.strokeStyle="rgba(0,0,0,.35)";ctx.lineWidth=2;ctx.stroke();
+ ctx.fillStyle=skin;ctx.beginPath();ctx.arc(4,0,7,0,7);ctx.fill();
+ ctx.fillStyle=hat;ctx.beginPath();ctx.arc(2,0,8,Math.PI*.6,Math.PI*1.4);ctx.fill();
+ ctx.fillStyle="#111";ctx.beginPath();ctx.arc(8,-3,1.8,0,7);ctx.arc(8,3,1.8,0,7);ctx.fill();
+ ctx.restore();
+}
+function draw(){
+ const L=LEVELS[li];
+ // floor tiles
+ ctx.fillStyle="#1a2748";ctx.fillRect(0,0,W,H);
+ ctx.strokeStyle="rgba(255,255,255,.05)";ctx.lineWidth=1;
+ for(let x=0;x<=W;x+=43){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}
+ for(let y=0;y<=H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+ // shadow zones
+ for(const s of L.shadows){ctx.fillStyle="rgba(0,0,10,.45)";ctx.fillRect(s.x,s.y,s.w,s.h);
+  ctx.fillStyle="rgba(160,190,255,.5)";ctx.font="12px sans-serif";ctx.fillText("shadow",s.x+8,s.y+16)}
+ // exit
+ const pulse=1+Math.sin(elapsed*4)*.08;
+ ctx.save();ctx.translate(L.exit.x,L.exit.y);ctx.scale(pulse,pulse);
+ ctx.fillStyle=hasGem?"#06d6a0":"rgba(6,214,160,.35)";
+ ctx.beginPath();ctx.arc(0,0,26,0,7);ctx.fill();
+ ctx.fillStyle="#043";ctx.font="bold 13px sans-serif";ctx.textAlign="center";ctx.fillText("EXIT",0,5);ctx.restore();
+ // gem
+ if(!hasGem){const bob=Math.sin(elapsed*3)*4;
+  ctx.save();ctx.translate(L.gem.x,L.gem.y+bob);
+  ctx.shadowColor="#4cc9f0";ctx.shadowBlur=22;
+  ctx.fillStyle="#4cc9f0";ctx.beginPath();
+  ctx.moveTo(0,-18);ctx.lineTo(14,-4);ctx.lineTo(0,20);ctx.lineTo(-14,-4);ctx.closePath();ctx.fill();
+  ctx.shadowBlur=0;ctx.fillStyle="rgba(255,255,255,.75)";
+  ctx.beginPath();ctx.moveTo(0,-18);ctx.lineTo(7,-4);ctx.lineTo(0,6);ctx.lineTo(-7,-4);ctx.closePath();ctx.fill();
+  ctx.restore()}
+ // cones under actors, over floor
+ for(const g of guards)cone(g);
+ // crates then walls
+ for(const c of L.crates){ctx.fillStyle="#8a5a2b";ctx.fillRect(c.x,c.y,c.w,c.h);
+  ctx.strokeStyle="#5d3a17";ctx.lineWidth=3;ctx.strokeRect(c.x+2,c.y+2,c.w-4,c.h-4);
+  ctx.beginPath();ctx.moveTo(c.x,c.y);ctx.lineTo(c.x+c.w,c.y+c.h);
+  ctx.moveTo(c.x+c.w,c.y);ctx.lineTo(c.x,c.y+c.h);ctx.stroke()}
+ for(const w of L.walls){ctx.fillStyle="#3d4c7a";ctx.fillRect(w.x,w.y,w.w,w.h);
+  ctx.fillStyle="rgba(255,255,255,.18)";ctx.fillRect(w.x,w.y,w.w,5)}
+ // click target
+ if(target){ctx.strokeStyle="#ffd166";ctx.lineWidth=2;
+  ctx.beginPath();ctx.arc(target.x,target.y,9,0,7);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(target.x-13,target.y);ctx.lineTo(target.x+13,target.y);
+  ctx.moveTo(target.x,target.y-13);ctx.lineTo(target.x,target.y+13);ctx.stroke()}
+ // guards + alert marks
+ for(const g of guards){person(g.x,g.y,g.face,"#c0392b","#f2c79b","#7b1d12");
+  if(g.alert>0){ctx.fillStyle="#ef476f";ctx.font="bold 22px sans-serif";ctx.textAlign="center";
+   ctx.fillText("!",g.x,g.y-22)}}
+ // player (hooded thief)
+ person(player.x,player.y,player.face,player.slow?"#2b3a67":"#4361ee","#f2c79b","#16213a");
+ if(hasGem){ctx.font="16px sans-serif";ctx.fillText("💎",player.x+10,player.y-14)}
+ if(paused){ctx.fillStyle="rgba(5,8,20,.55)";ctx.fillRect(0,0,W,H);
+  ctx.fillStyle="#fff";ctx.font="bold 40px sans-serif";ctx.textAlign="center";
+  ctx.fillText("⏸ Paused",W/2,H/2)}
+ if(seen&&!over){ctx.strokeStyle="rgba(239,71,111,.8)";ctx.lineWidth=6;ctx.strokeRect(3,3,W-6,H-6)}
+}
+function loop(ts){
+ const dt=Math.min(.05,(ts-lastTs)/1000||0);lastTs=ts;
+ update(dt);draw();requestAnimationFrame(loop);
+}
+// ---------- input ----------
+addEventListener("keydown",e=>{
+ const k=e.key.toLowerCase();keys[k]=true;if(e.key==="Shift")keys.shift=true;
+ if(["arrowup","arrowdown","arrowleft","arrowright"," "].includes(k))e.preventDefault();
+ if(k==="p"||k==="escape"){if(!over){paused=!paused;hud()}}
+ if(k==="r"){score=levelStartScore;startLevel()}
+});
+addEventListener("keyup",e=>{keys[e.key.toLowerCase()]=false;if(e.key==="Shift")keys.shift=false});
+cv.addEventListener("pointerdown",e=>{
+ const r=cv.getBoundingClientRect();
+ target={x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height};
+ cv.focus();
+});
+$("pause").onclick=()=>{if(!over){paused=!paused;hud()}};
+$("restart").onclick=()=>{score=levelStartScore;startLevel()};
+$("sound").onclick=()=>{soundOn=!soundOn;$("sound").textContent=soundOn?"🔊 Sound":"🔇 Muted";
+ $("sound").setAttribute("aria-pressed",soundOn)};
+$("ovBtn").onclick=()=>{
+ if(caught){startLevel();return}
+ if(li===2){li=0;score=0}else li++;
+ startLevel();
+};
+startLevel();requestAnimationFrame(loop);
+// test hook (does not affect play)
+window.__STEALTH={LEVELS,startLevel,endLevel,
+ get state(){return{li,score,alarm,elapsed,hasGem,paused,over,seen,
+   player:{x:player.x,y:player.y},guards:guards.length}},
+ setLevel(n,s){li=n;score=s||0;startLevel()}};
+</script></body></html>
